@@ -1,0 +1,59 @@
+ name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['**.zip']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Convert newest ZIP to APK
+        shell: bash
+        run: |
+          set -e
+          ZIP=$(git -c core.quotepath=false log --name-only --pretty=format: -- '*.zip' | while read -r f; do if [ -f "$f" ]; then echo "$f"; break; fi; done)
+          test -n "$ZIP" || { echo "No ZIP found"; exit 1; }
+          NAME=$(basename "$ZIP" .zip)
+          ID=$(echo "$NAME" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/src"
+          cd "$RUNNER_TEMP/src"
+
+          FOUND=$(find . \( -name package.json -o -name index.html \) -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | awk -F/ '{print NF, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          test -n "$FOUND" || { echo "Not a web project"; exit 1; }
+          cd "$(dirname "$FOUND")"
+          rm -rf android capacitor.config.*
+
+          if [ -f package.json ]; then
+            npm install
+            npm run build
+            if [ -d dist ]; then WEB=dist; else WEB=build; fi
+          else
+            mkdir ../site && cp -r . ../site/ && mv ../site www
+            WEB=www
+            npm init -y >/dev/null
+          fi
+
+          npm install @capacitor/core@8 @capacitor/android@8
+          npm install -D @capacitor/cli@8
+          npx cap init "${NAME//[^a-zA-Z0-9 _-]/}" "com.example.app$ID" --web-dir "$WEB"
+          npx cap add android
+          npx cap sync android
+          cd android
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/app.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: app.apk
+          
